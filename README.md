@@ -81,8 +81,8 @@ HyperNavBar 是面向 MIUI / HyperOS 全面屏手势的 LSPosed 模块，专注�
 | 项目 | 要求与说明 |
 | --- | --- |
 | 系统 | Android 12 及以上，且使用兼容的 MIUI / HyperOS SystemUI。最低安装版本不等于 ROM 适配范围，本项目不是通用 Android ROM 模块。 |
-| 框架 | 以现代 **libxposed API 102** 编译，最低声明支持现代 API 101；API 101 尚未实测，**不支持 legacy Xposed**。 |
-| 导航与桌面 | 仅增强主屏的全面屏手势；副屏／虚拟屏导航栏保持原样，切换三键导航时不覆盖系统栏高度。「桌面」状态按小米桌面 `com.miui.home` 识别，不保证第三方桌面有同等效果。 |
+| 框架 | 以现代 **libxposed API 102** 编译，最低声明支持现代 API 101；API 101、Android 12／13 旧输入路径尚未实测，**不支持 legacy Xposed**。 |
+| 导航与桌面 | 仅增强主屏的全面屏手势；副屏／虚拟屏导航栏保持原样，切换三键导航时不覆盖系统栏高度。「桌面」状态按当前默认 HOME 应用识别；第三方桌面的旧版模糊互通仍取决于其实现，不保证同等效果。 |
 | 沉浸与模糊 | 去占位和模糊材质仅在设备默认朝向（rotation 0）启用。模糊需 ROM 支持并开启高级材质，不可用或应用失败时回退到透明度；沉浸可能影响部分应用布局。 |
 
 横向跟手本身不会扩大手势栏占位；本项目也未移植上游会扩大导航栏的实验性增强模式。
@@ -96,7 +96,7 @@ HyperNavBar 是面向 MIUI / HyperOS 全面屏手势的 LSPosed 模块，专注�
 
 </details>
 
-已有 Redmi K50 / HyperOS 2 / Android 14 / LSPosed API 102 的有限真机记录。具体范围见[预览验证](docs/preview-validation.md)、[历史稳定性验证](docs/stability-validation.md)及[本轮审查修复验证](docs/review-validation.md)，不代表所有功能、ROM 或后续构建均已验收。
+当前正式版本为 [v0.2.4](https://github.com/KANGKKKKKKK/HyperNavBar/releases/tag/v0.2.4)。2026-12-13，用户确认 Redmi K50 / HyperOS 2 / Android 14 / LSPosed API 102 上的真机验收基本完成，兼容分支除外。此状态属于用户验证，不等于工具已逐项留存完整矩阵证据；API 101、Android 12／13 旧输入路径仍未验证，也不推广到其他 ROM 或后续 APK。详见[当前发布与验收状态](docs/v0.2.4-acceptance.md)；[预览验证](docs/preview-validation.md)、[历史稳定性验证](docs/stability-validation.md)及[审查修复验证](docs/review-validation.md)保留各轮历史范围。
 
 ## 开发与构建
 
