@@ -24,7 +24,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-private const val MAINTAINER_URL = "https://github.com/KANGKKKKKKK"
+private const val MAINTAINER_URL = "https://github.com/Ru1n9527"
 private const val REPO_URL = "$MAINTAINER_URL/HyperNavBar"
 private const val FORK_SOURCE_URL = "https://github.com/NotWayOut/MIUINavBar-by-MIUI-Extra"
 
@@ -59,7 +59,7 @@ fun AboutScreen(onBack: () -> Unit) {
             SettingsGroup(stringResource(R.string.about_section_developers)) {
                 BasicComponent(
                     title = "Ruin",
-                    summary = stringResource(R.string.about_dev_maintainer_summary, "@KANGKKKKKKK"),
+                    summary = stringResource(R.string.about_dev_maintainer_summary, "@Ru1n9527"),
                     startAction = { AvatarImage(R.drawable.avatar_ruin) },
                     onClick = { openUrl(uriHandler, MAINTAINER_URL) },
                 )

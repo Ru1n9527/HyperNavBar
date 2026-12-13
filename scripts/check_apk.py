@@ -10,7 +10,7 @@ Formal release example (supply the release's expected version, not one read from
 its output-metadata.json or the APK being checked):
   python3 scripts/check_apk.py app/build/outputs/apk/release/app-release.apk \
     --application-id io.github.kangkkkkkkk.hypernavbar \
-    --version-code 6 --version-name 0.2.4 --min-sdk 31 --target-sdk 35 \
+    --version-code 7 --version-name 0.2.5 --min-sdk 31 --target-sdk 35 \
     --expected-cert-sha256 \
     0b656bfc9e415b6d78453bdee30db17ab64d6cdcb9a4329393f5dd7ac6639c39
 
@@ -37,7 +37,7 @@ RELEASE_CERT_SHA256 = "0b656bfc9e415b6d78453bdee30db17ab64d6cdcb9a4329393f5dd7ac
 XPOSED_BASE = "Lio/github/libxposed/api/XposedModule;"
 XPOSED_ROOT = "META-INF/xposed/"
 EXPECTED_PROPERTIES = {
-    "minApiVersion": "101",
+    "minApiVersion": "102",
     "targetApiVersion": "102",
     "staticScope": "true",
     "autoHotReload": "false",

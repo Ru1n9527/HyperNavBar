@@ -111,7 +111,15 @@
     <string name="settings_slider_input">Value</string>
 
     <string name="preview_dimensions_fallback">System dimensions unavailable. Using AOSP 108 dp × 4 dp as an illustration, not a device measurement</string>
-    <string name="settings_connection_required">Framework disconnected. Editing, backup and restore are unavailable. Displayed values are read-only and may not be saved to the framework. Old local settings are not migrated automatically when connected.</string>
+    <string name="settings_connection_required">Framework disconnected. Connect to load, edit, back up or restore settings.</string>
+    <string name="settings_config_loading">Loading settings from the framework…</string>
+    <string name="settings_retry">Retry</string>
+    <string name="settings_config_load_failed">Cannot load settings. Check the connection and remote preferences support, then retry.</string>
+    <string name="settings_write_pending">The last save was not confirmed. Showing the last confirmed settings. Retry to submit that change again, or reconnect to reload.</string>
+    <string name="error_restore_conflict">Settings changed during restore. Restore cancelled. Select the backup again.</string>
+    <string name="error_document_busy">A file operation is already in progress.</string>
+    <string name="error_document_cancelled">File operation cancelled. Select the file again.</string>
+    <string name="error_no_pending">There is no pending change to retry.</string>
 
     <!-- User-facing error messages -->
     <string name="error_unknown">Unknown error</string>

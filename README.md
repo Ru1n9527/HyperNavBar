@@ -8,14 +8,14 @@
 <p align="center">横向跟手 · 三态动画 · 交互预览 · 沉浸式手势栏</p>
 
 <p align="center">
-  <a href="#兼容说明"><img src="https://img.shields.io/badge/Android-12%2B-3DDC84?style=for-the-badge&amp;logo=android&amp;logoColor=white" alt="最低安装版本：Android 12"></a>
+  <a href="#兼容说明"><img src="https://img.shields.io/badge/Android-12%2B-3DDC84?style=for-the-badge&amp;logo=android&amp;logoColor=white" alt="最低安装版本 Android 12"></a>
   <a href="#兼容说明"><img src="https://img.shields.io/badge/MIUI-HyperOS-FF6900?style=for-the-badge" alt="适配目标：MIUI / HyperOS"></a>
   <a href="#兼容说明"><img src="https://img.shields.io/badge/libxposed-API%20102-8B5CF6?style=for-the-badge" alt="基于现代 libxposed API 102"></a>
 </p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-2563EB?style=for-the-badge" alt="许可证：GNU AGPL-3.0"></a>
-  <a href="https://github.com/KANGKKKKKKK/HyperNavBar/stargazers"><img src="https://img.shields.io/github/stars/KANGKKKKKKK/HyperNavBar?style=for-the-badge&amp;label=Stars&amp;color=EAB308" alt="GitHub Star 数"></a>
+  <a href="https://github.com/Ru1n9527/HyperNavBar/stargazers"><img src="https://img.shields.io/github/stars/Ru1n9527/HyperNavBar?style=for-the-badge&amp;label=Stars&amp;color=EAB308" alt="GitHub Star 数"></a>
 </p>
 
 <p align="center">
@@ -24,7 +24,7 @@
   <a href="#日常配置">日常配置</a> ·
   <a href="#兼容说明">兼容说明</a> ·
   <a href="#开发与构建">源码构建</a> ·
-  <a href="https://github.com/KANGKKKKKKK/HyperNavBar/issues">问题反馈</a>
+  <a href="https://github.com/Ru1n9527/HyperNavBar/issues">问题反馈</a>
 </p>
 
 ---
@@ -43,7 +43,7 @@ HyperNavBar 是面向 MIUI / HyperOS 全面屏手势的 LSPosed 模块，专注�
 
 ## 安装与启用
 
-1. **安装 APK。** 从 [Releases](https://github.com/KANGKKKKKKK/HyperNavBar/releases/latest) 下载 `HyperNavBar-*.apk`，不要选 `Source code`；也可按下方[源码构建](#开发与构建)说明自行构建。更新同包名应用时，需要保持签名一致。
+1. **安装 APK。** 从 [Releases](https://github.com/Ru1n9527/HyperNavBar/releases/latest) 下载 `HyperNavBar-*.apk`，不要选 `Source code`；也可按下方[源码构建](#开发与构建)说明自行构建。更新同包名应用时，需要保持签名一致。
 2. **在 LSPosed 中启用。** 使用支持[现代 libxposed API](#兼容说明)的框架，启用 HyperNavBar，确认固定作用域为「系统界面」`com.android.systemui`。
 3. **打开小白条增强。** 重新打开应用，确认框架已连接，再打开「启用小白条增强」。总开关默认关闭，横向跟手默认开启。
 4. **重启并开始调整。** 在「模块管理」中重启系统界面，或直接重启手机。随后进入「状态与动画」，分别调整三组状态。
@@ -80,8 +80,8 @@ HyperNavBar 是面向 MIUI / HyperOS 全面屏手势的 LSPosed 模块，专注�
 
 | 项目 | 要求与说明 |
 | --- | --- |
-| 系统 | Android 12 及以上，且使用兼容的 MIUI / HyperOS SystemUI。最低安装版本不等于 ROM 适配范围，本项目不是通用 Android ROM 模块。 |
-| 框架 | 以现代 **libxposed API 102** 编译，最低声明支持现代 API 101；API 101、Android 12／13 旧输入路径尚未实测，**不支持 legacy Xposed**。 |
+| 系统 | 最低安装版本为 Android 12，需兼容的 MIUI / HyperOS SystemUI。已在 Redmi K50 的 HyperOS 2 / Android 14 上验证候选包。 |
+| 框架 | 从 v0.2.5 起要求现代 **libxposed API 102**，不支持 legacy Xposed。 |
 | 导航与桌面 | 仅增强主屏的全面屏手势；副屏／虚拟屏导航栏保持原样，切换三键导航时不覆盖系统栏高度。「桌面」状态按当前默认 HOME 应用识别；第三方桌面的旧版模糊互通仍取决于其实现，不保证同等效果。 |
 | 沉浸与模糊 | 去占位和模糊材质仅在设备默认朝向（rotation 0）启用。模糊需 ROM 支持并开启高级材质，不可用或应用失败时回退到透明度；沉浸可能影响部分应用布局。 |
 
@@ -96,11 +96,11 @@ HyperNavBar 是面向 MIUI / HyperOS 全面屏手势的 LSPosed 模块，专注�
 
 </details>
 
-当前正式版本为 [v0.2.4](https://github.com/KANGKKKKKKK/HyperNavBar/releases/tag/v0.2.4)。2026-12-13，用户确认 Redmi K50 / HyperOS 2 / Android 14 / LSPosed API 102 上的真机验收基本完成，兼容分支除外。此状态属于用户验证，不等于工具已逐项留存完整矩阵证据；API 101、Android 12／13 旧输入路径仍未验证，也不推广到其他 ROM 或后续 APK。详见[当前发布与验收状态](docs/v0.2.4-acceptance.md)；[预览验证](docs/preview-validation.md)、[历史稳定性验证](docs/stability-validation.md)及[审查修复验证](docs/review-validation.md)保留各轮历史范围。
+[v0.2.5 更新记录](CHANGELOG.md) · [候选包验收范围](docs/v0.2.5-acceptance.md) · [下载正式版](https://github.com/Ru1n9527/HyperNavBar/releases/latest)
 
 ## 开发与构建
 
-本项目独立维护 [api102 分支](https://github.com/KANGKKKKKKK/HyperNavBar/tree/api102)，不自动同步上游。安装包名为 `io.github.kangkkkkkkk.hypernavbar`，源码命名空间沿用上游。
+本项目独立维护 [api102 分支](https://github.com/Ru1n9527/HyperNavBar/tree/api102)，不自动同步上游。安装包名为 `io.github.kangkkkkkkk.hypernavbar`，源码命名空间沿用上游。
 
 <details>
 <summary>构建 APK、运行测试与配置签名</summary>
@@ -139,7 +139,7 @@ sh ./gradlew :app:assembleRelease -PallowDebugReleaseSigning=true
 ```sh
 python3 scripts/check_apk.py app/build/outputs/apk/release/app-release.apk \
   --application-id io.github.kangkkkkkkk.hypernavbar \
-  --version-code 6 --version-name 0.2.4 --min-sdk 31 --target-sdk 35 \
+  --version-code 7 --version-name 0.2.5 --min-sdk 31 --target-sdk 35 \
   --expected-cert-sha256 0b656bfc9e415b6d78453bdee30db17ab64d6cdcb9a4329393f5dd7ac6639c39
 ```
 
@@ -147,13 +147,13 @@ python3 scripts/check_apk.py app/build/outputs/apk/release/app-release.apk \
 
 </details>
 
-反馈问题请前往 [Issues](https://github.com/KANGKKKKKKK/HyperNavBar/issues)，附上设备型号、Android / ROM 版本、框架与 API 版本、模块版本和复现步骤；分享日志或截图前请移除个人信息。提交修复时，请一并说明验证方式与兼容范围。
+反馈问题请前往 [Issues](https://github.com/Ru1n9527/HyperNavBar/issues)，附上设备型号、Android / ROM 版本、框架与 API 版本、模块版本和复现步骤；分享日志或截图前请移除个人信息。提交修复时，请一并说明验证方式与兼容范围。
 
 ## 来源与致谢
 
 HyperNavBar 基于 [NotWayOut 的 MIUINavBar](https://github.com/NotWayOut/MIUINavBar-by-MIUI-Extra) 独立维护，小白条实现源自 [Art-Chen 的 MIUI Extra](https://github.com/Art-Chen/MIUI-Extra-YukiAPI)。
 
-- **[Ruin](https://github.com/KANGKKKKKKK)** — HyperNavBar 的当前维护者。
+- **[Ruin](https://github.com/Ru1n9527)** — HyperNavBar 的当前维护者。
 - **[NotWayOut](https://github.com/NotWayOut)** — 提取小白条功能，并迁移至 libxposed 和 miuix。
 - **[Art-Chen](https://github.com/Art-Chen)** — 小白条动画、跟手效果与沉浸式手势栏的原始实现作者。[支持原作者](https://afdian.com/a/art_chen)。
 

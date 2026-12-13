@@ -1,6 +1,7 @@
 package io.github.NotWayOut.MIUINavBar.hook
 
 import android.animation.ValueAnimator
+import io.github.NotWayOut.MIUINavBar.animation.BlurRadiusPolicy
 import io.github.NotWayOut.MIUINavBar.animation.HandleAnimationPolicy
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
@@ -16,7 +17,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import io.github.NotWayOut.MIUINavBar.config.readConfigBoolean
 import android.util.Log
 import android.view.InputDevice
 import android.view.InputEvent
@@ -31,6 +31,7 @@ import io.github.libxposed.api.XposedModule
 import io.github.NotWayOut.MIUINavBar.BuildConfig
 import io.github.NotWayOut.MIUINavBar.MainHook
 import io.github.NotWayOut.MIUINavBar.config.ACTION_CONFIG_CHANGED
+import io.github.NotWayOut.MIUINavBar.config.ConfigSchema
 import io.github.NotWayOut.MIUINavBar.config.HomeHandleSettings
 import io.github.NotWayOut.MIUINavBar.config.HomeHandleState
 import io.github.NotWayOut.MIUINavBar.config.KEY_HOME_HANDLE_BLUR_EFFECT
@@ -49,7 +50,7 @@ import java.lang.reflect.Field
 /**
  * 小白条（手势线）动画 Hook。
  *
- * 迁移自 MIUI-Extra-YukiAPI 的 HomeHandleAnimatorHooker，改为 libxposed API 101 原生写法：
+ * 迁移自 MIUI-Extra-YukiAPI 的 HomeHandleAnimatorHooker，使用 libxposed API 102 原生写法：
  * hook(executable).install { chain -> ... }，不再使用 YukiHookAPI 与 XposedHelpers。
  *
  * 跟手位移参考 Art-Chen 的普通模式，不改变导航栏窗口高度或触摸区域。
@@ -84,23 +85,33 @@ class HomeHandleHooker(
     private var mContext: Context? = null
     private val mHandler = Handler(Looper.getMainLooper())
     private val inputHandler = Handler(Looper.getMainLooper())
-    private var inputListenerRegistered = false
+    private val inputLifecycle = HandleInputLifecycle<View, InputEvent>(
+        bind = ::bindHandle,
+        clear = ::clearHandle,
+        register = { handle, listener ->
+            ChenInputEventDispatcher.registerInputEventListener(handle.context, classLoader, listener)
+            module.log(Log.INFO, MainHook.TAG, "Home handle input monitor registered")
+        },
+        unregister = ChenInputEventDispatcher::unregisterInputEventListener,
+        onInput = ::onInputEvent,
+        onFailure = { module.log(Log.ERROR, MainHook.TAG, "Home handle binding or input monitor failed", it) },
+    )
     private var receiverRegistered = false
     private var userPresentReceiverRegistered = false
     private val handleWorkToken = Any()
-    private var primaryGestural = false
     private var loggedInputError = false
     private var lastInputErrorElapsed = 0L
     // getDisplayId is a hidden InputEvent API; resolve it once, not through the SDK stub.
     private val inputDisplayMethod = runCatching { InputEvent::class.java.getMethod("getDisplayId") }.getOrNull()
 
-    private lateinit var mHomeHandle: View
+    private val mHomeHandle: View? get() = inputLifecycle.handle
+    private val generation: Long get() = inputLifecycle.generation
 
     private var mHomeHandleId = -1
     private val navigationBarHeights = IntArray(4)
     private val realDisplaySize = Point()
     private var origBarHeight = 0
-    private var handleReady = false
+    private val handleReady: Boolean get() = mHomeHandle != null
     private var movementDisabled = false
     private var baseTranslationX = 0f
     private val drag = HorizontalHandleDrag()
@@ -161,12 +172,11 @@ class HomeHandleHooker(
     private lateinit var yAnimator: ValueAnimator
     private lateinit var alphaAnimator: ValueAnimator
 
-    private var currBlurRadius = 0
-    private var lastBlurRadius = 0
-
-    private var effectiveBlur = false
+    private val blurRadius = BlurRadiusPolicy()
+    private val effectiveBlur: Boolean get() = blurRadius.active
+    private var originalTranslationX = 0f
+    private var originalTranslationY = 0f
     private val launcherBlurActive: Boolean get() = launcherState.blurActive
-    @Volatile private var generation = 0
     private var writingVisuals = false
     private val visuals = HandleVisualState()
     private val installedHooks = mutableListOf<XposedInterface.HookHandle>()
@@ -209,24 +219,43 @@ class HomeHandleHooker(
         try { block() } finally { writingVisuals = previous }
     }
 
-    private fun cancelHandleWork() {
-        generation++
-        handleReady = false
-        drag.reset()
-        // Only view-generation work is disposable. Top-activity/config notifications must survive.
-        mHandler.removeCallbacksAndMessages(handleWorkToken)
-        if (this::alphaAnimator.isInitialized) {
-            alphaAnimator.removeAllListeners()
-            alphaAnimator.removeAllUpdateListeners()
-            alphaAnimator.cancel()
-        }
+    private fun cancelOpacity() {
+        blurRadius.cancel()
+        if (!this::alphaAnimator.isInitialized) return
+        alphaAnimator.removeAllListeners()
+        alphaAnimator.removeAllUpdateListeners()
+        alphaAnimator.cancel()
+    }
+
+    private fun cancelAnimations() {
+        cancelOpacity()
         if (this::zoomXAnimator.isInitialized) zoomXAnimator.cancel()
         if (this::zoomYAnimator.isInitialized) zoomYAnimator.cancel()
         if (this::xAnimator.isInitialized) xAnimator.cancel()
         if (this::yAnimator.isInitialized) yAnimator.cancel()
-        effectiveBlur = false
-        currBlurRadius = 0
-        lastBlurRadius = 0
+        drag.reset()
+    }
+
+    private fun clearHandle(old: View) {
+        // The lifecycle has already revoked the registration and invalidated its generation.
+        // Keep process-level top-activity/config notifications and the input copy recyclers.
+        mHandler.removeCallbacksAndMessages(handleWorkToken)
+        cancelAnimations()
+        if (effectiveBlur) clearBlur(old)
+        blurRadius.reset()
+        baseTranslationX = 0f
+        // A detached inflater can reattach with the same View. Recover just the system
+        // factors so a module-owned zero does not get latched as a system hide on rebind.
+        safely {
+            writeVisuals {
+                old.alpha = visuals.setModule(0, 1f)
+                old.scaleX = visuals.setModule(1, 1f)
+                old.scaleY = visuals.setModule(2, 1f)
+                old.translationX = originalTranslationX
+                old.translationY = originalTranslationY
+            }
+        }
+        visuals.reset(1f, 1f, 1f)
     }
 
     fun hook() {
@@ -246,27 +275,23 @@ class HomeHandleHooker(
     private fun hookSystemVisibility() {
         listOf("setAlpha", "setScaleX", "setScaleY").forEachIndexed { index, name ->
             module.hook(View::class.java.getDeclaredMethod(name, java.lang.Float.TYPE)).install { chain ->
-                if (!handleReady || chain.thisObject !== mHomeHandle || writingVisuals) return@install chain.proceed()
+                val handle = mHomeHandle
+                if (handle == null || chain.thisObject !== handle || writingVisuals) return@install chain.proceed()
+                val epoch = generation
                 val wasHidden = visuals.hidden
                 // Compose every external animation frame with the module's independent value.
                 // A system fade ending at 1 must not overwrite a configured alpha of 0 or 0.4.
                 val value = visuals.setSystem(index, chain.getArg(0) as Float)
                 val result = chain.proceed(arrayOf(value))
+                if (epoch != generation) return@install result
                 if (visuals.hidden) {
-                    safely {
-                        if (this::alphaAnimator.isInitialized) {
-                            alphaAnimator.removeAllListeners()
-                            alphaAnimator.removeAllUpdateListeners()
-                            alphaAnimator.cancel()
-                        }
-                        if (this::zoomXAnimator.isInitialized) zoomXAnimator.cancel()
-                        if (this::zoomYAnimator.isInitialized) zoomYAnimator.cancel()
-                        if (this::xAnimator.isInitialized) xAnimator.cancel()
-                        if (this::yAnimator.isInitialized) yAnimator.cancel()
-                        drag.reset()
-                    }
+                    safely { cancelAnimations() }
                 } else if (wasHidden) {
-                    onMain { animateStateWhenIdle(if (mIsInHome) HomeHandleState.HOME else HomeHandleState.NORMAL) }
+                    onMain {
+                        if (epoch == generation) {
+                            animateStateWhenIdle(if (mIsInHome) HomeHandleState.HOME else HomeHandleState.NORMAL)
+                        }
+                    }
                 }
                 result
             }
@@ -274,11 +299,12 @@ class HomeHandleHooker(
     }
 
     private fun setModuleVisual(axis: Int, value: Float) = writeVisuals {
+        val handle = mHomeHandle ?: return@writeVisuals
         val combined = visuals.setModule(axis, value)
         when (axis) {
-            0 -> mHomeHandle.alpha = combined
-            1 -> mHomeHandle.scaleX = combined
-            2 -> mHomeHandle.scaleY = combined
+            0 -> handle.alpha = combined
+            1 -> handle.scaleX = combined
+            2 -> handle.scaleY = combined
         }
     }
 
@@ -288,7 +314,7 @@ class HomeHandleHooker(
     )
 
     private fun isPrimaryDisplay(context: Context): Boolean = runCatching {
-        HookPolicy.supportsDisplay(context.display?.displayId)
+        HookPolicy.supportsDisplay(context.display.displayId)
     }.getOrDefault(false)
 
     private fun isPrimaryNavigationBar(bar: Any): Boolean = runCatching {
@@ -300,15 +326,16 @@ class HomeHandleHooker(
     private fun updateSettings(force: Boolean = false) {
         refreshPrefsIfChanged()
         if (force || settingsDirty) {
-            settingsDirty = false
-            normalSettings = HomeHandleSettings.from(prefs, HomeHandleState.NORMAL)
-            pressedSettings = HomeHandleSettings.from(prefs, HomeHandleState.PRESSED)
-            onHomeSettings = HomeHandleSettings.from(prefs, HomeHandleState.HOME)
+            val values = ConfigSchema.normalize(prefs.all)
+            normalSettings = HomeHandleSettings.fromNormalized(values, HomeHandleState.NORMAL)
+            pressedSettings = HomeHandleSettings.fromNormalized(values, HomeHandleState.PRESSED)
+            onHomeSettings = HomeHandleSettings.fromNormalized(values, HomeHandleState.HOME)
 
-            useMiBlur = readConfigBoolean(prefs, KEY_HOME_HANDLE_BLUR_EFFECT)
-            forceAlphaAtHome = readConfigBoolean(prefs, KEY_HOME_HANDLE_FORCE_ALPHA_AT_HOME)
-            noSpace = readConfigBoolean(prefs, KEY_HOME_HANDLE_NO_SPACE)
-            movementDisabled = readConfigBoolean(prefs, KEY_HOME_HANDLE_DISABLE_MOVE_EVENT)
+            useMiBlur = values.getValue(KEY_HOME_HANDLE_BLUR_EFFECT) as Boolean
+            forceAlphaAtHome = values.getValue(KEY_HOME_HANDLE_FORCE_ALPHA_AT_HOME) as Boolean
+            noSpace = values.getValue(KEY_HOME_HANDLE_NO_SPACE) as Boolean
+            movementDisabled = values.getValue(KEY_HOME_HANDLE_DISABLE_MOVE_EVENT) as Boolean
+            settingsDirty = false
         }
     }
 
@@ -341,29 +368,24 @@ class HomeHandleHooker(
         }.getOrNull() ?: return
 
         if (changed) {
-            runCatching { prefsReloadMethod?.invoke(prefs) }
+            safely { prefsReloadMethod?.invoke(prefs) }
             settingsDirty = true
         }
     }
 
     /* ----------------------------------- 动画 ----------------------------------- */
 
-    private fun animateZoomTo(scaleX: Float, scaleY: Float, duration: Long) {
-        if (!this::zoomXAnimator.isInitialized) {
-            zoomXAnimator = ValueAnimator()
-            zoomYAnimator = ValueAnimator()
-            zoomXAnimator.interpolator = positionInterpolator()
-            zoomYAnimator.interpolator = positionInterpolator()
-
-            zoomXAnimator.addUpdateListener {
-                safely { setModuleVisual(1, it.animatedValue as Float) }
-            }
-            zoomYAnimator.addUpdateListener {
-                safely { setModuleVisual(2, it.animatedValue as Float) }
-            }
+    private fun positionAnimator(epoch: Long, applyValue: (View, Float) -> Unit) = ValueAnimator().apply {
+        interpolator = positionInterpolator()
+        addUpdateListener { animator ->
+            val view = mHomeHandle
+            if (view != null && epoch == generation) safely { applyValue(view, animator.animatedValue as Float) }
         }
+    }
 
-        mHomeHandle.pivotX = (mHomeHandle.width / 2).toFloat()
+    private fun animateZoomTo(scaleX: Float, scaleY: Float, duration: Long) {
+        val handle = mHomeHandle ?: return
+        handle.pivotX = (handle.width / 2).toFloat()
         if (zoomXAnimator.isRunning) zoomXAnimator.cancel()
         if (zoomYAnimator.isRunning) zoomYAnimator.cancel()
 
@@ -377,38 +399,20 @@ class HomeHandleHooker(
     }
 
     private fun animateHomeHandleX(duration: Long, offset: Float) {
-        if (!this::xAnimator.isInitialized) {
-            xAnimator = ValueAnimator().apply {
-                interpolator = positionInterpolator()
-                addUpdateListener {
-                    safely {
-                        baseTranslationX = it.animatedValue as Float
-                        mHomeHandle.translationX = baseTranslationX + drag.offsetX
-                    }
-                }
-            }
-        }
+        val handle = mHomeHandle ?: return
         xAnimator.cancel()
         // After release, offsetX is zero but the View is still at the last drawn position.
-        baseTranslationX = mHomeHandle.translationX - drag.offsetX
+        baseTranslationX = handle.translationX - drag.offsetX
         xAnimator.duration = HandleAnimationPolicy.duration(duration)
         xAnimator.setFloatValues(baseTranslationX, offset)
         xAnimator.start()
     }
 
     private fun animateHomeHandleY(duration: Long, offset: Float) {
-        if (!this::yAnimator.isInitialized) {
-            yAnimator = ValueAnimator()
-            yAnimator.interpolator = positionInterpolator()
-
-            yAnimator.addUpdateListener {
-                safely { mHomeHandle.translationY = it.animatedValue as Float }
-            }
-        }
-
+        val handle = mHomeHandle ?: return
         yAnimator.cancel()
         yAnimator.duration = HandleAnimationPolicy.duration(duration)
-        yAnimator.setFloatValues(mHomeHandle.translationY, offset)
+        yAnimator.setFloatValues(handle.translationY, offset)
 
         yAnimator.start()
     }
@@ -431,78 +435,71 @@ class HomeHandleHooker(
             HomeHandleState.NORMAL -> normalSettings
             HomeHandleState.PRESSED -> pressedSettings
         }
+        val handle = mHomeHandle ?: return
         val duration = HandleAnimationPolicy.duration(setting.alphaAnimDuration)
         if (!this::alphaAnimator.isInitialized) alphaAnimator = ValueAnimator().apply {
             interpolator = android.animation.TimeInterpolator(HandleAnimationPolicy::alphaFraction)
         }
-        // Cancellation must not invoke stale end callbacks; update listeners are a separate list.
-        alphaAnimator.removeAllListeners()
-        alphaAnimator.removeAllUpdateListeners()
-        alphaAnimator.cancel()
-        var blur = HookPolicy.useBlur(useMiBlur,
-            runCatching { mHomeHandle.isSupportMiBlur() }.getOrDefault(false),
+        cancelOpacity()
+        val degree = BlurRadiusPolicy.target(setting.transDegree)
+        val targetAlpha = BlurRadiusPolicy.alpha(degree)
+        val supported = useMiBlur && runCatching { handle.isSupportMiBlur() }.getOrDefault(false)
+        val requested = HookPolicy.useBlur(useMiBlur, supported,
             orientation, forceAlphaAtHome && type == HomeHandleState.HOME, launcherBlurActive)
-        if (blur) {
-            blur = runCatching {
-                mHomeHandle.setMiBackgroundBlurModeCompat(1)
-                mHomeHandle.setMiBackgroundBlurRadius(currBlurRadius)
-                mHomeHandle.setMiViewBlurMode(2)
-                mHomeHandle.setPassWindowBlurEnabledCompat(true)
-            }.isSuccess
-        }
-        if (!blur) {
-            // Best effort cleanup also runs when advanced materials were turned off mid-animation.
-            runCatching { mHomeHandle.setMiBackgroundBlurRadius(0) }
-            runCatching { mHomeHandle.setMiBackgroundBlurModeCompat(0) }
-            runCatching { mHomeHandle.setMiViewBlurMode(0) }
-            runCatching { mHomeHandle.setPassWindowBlurEnabledCompat(false) }
-            currBlurRadius = 0
-            lastBlurRadius = 0
-        } else {
+        val transition = if (requested) blurRadius.start(degree) { radius ->
+            handle.setMiBackgroundBlurModeCompat(1)
+            handle.setMiBackgroundBlurRadius(radius)
+            handle.setMiViewBlurMode(2)
+            handle.setPassWindowBlurEnabledCompat(true)
+        } else null
+        if (transition != null) {
             setModuleVisual(0, 1f)
+        } else if (requested || effectiveBlur) {
+            // Clean up partial initialization and material changes during an animation.
+            blurRadius.reset()
+            clearBlur(handle)
         }
-        effectiveBlur = blur
         refreshHandleColors()
-        val targetAlpha = 1 - setting.transDegree.toFloat() / 100
-        val from = if (blur) currBlurRadius.toFloat() / 10 else visuals.moduleValue(0)
-        val to = if (blur) setting.transDegree.toFloat() / 10 else targetAlpha
-        val handle = mHomeHandle
         val epoch = generation
-        alphaAnimator.addUpdateListener { animator ->
-            safely {
-                if (epoch == generation && handleReady && handle === mHomeHandle) {
-                    val value = animator.animatedValue as Float
-                    if (effectiveBlur) {
-                        currBlurRadius = value.toInt() * 10
-                        if (currBlurRadius != lastBlurRadius) {
-                            val applied = runCatching { handle.setMiBackgroundBlurRadius(currBlurRadius) }.isSuccess
-                            if (!applied) {
-                                effectiveBlur = false
-                                runCatching { handle.setMiBackgroundBlurModeCompat(0) }
-                                runCatching { handle.setMiViewBlurMode(0) }
-                                runCatching { handle.setPassWindowBlurEnabledCompat(false) }
-                                setModuleVisual(0, targetAlpha)
-                                refreshHandleColors()
-                            }
-                        }
-                        lastBlurRadius = currBlurRadius
-                    } else {
-                        // A radius animator that failed must never write its radius into alpha.
-                        setModuleVisual(0, if (blur) targetAlpha else value)
+        if (transition == null) {
+            alphaAnimator.setFloatValues(visuals.moduleValue(0), targetAlpha)
+            alphaAnimator.addUpdateListener { animator ->
+                if (epoch == generation && handle === mHomeHandle) {
+                    safely { setModuleVisual(0, animator.animatedValue as Float) }
+                }
+            }
+        } else {
+            // animatedFraction already contains the animator's easing, applied once.
+            val writeRadius: (Int) -> Unit = { handle.setMiBackgroundBlurRadius(it) }
+            alphaAnimator.setFloatValues(0f, 1f)
+            alphaAnimator.addUpdateListener { animator ->
+                if (epoch != generation || handle !== mHomeHandle) return@addUpdateListener
+                if (blurRadius.frame(transition, animator.animatedFraction, writeRadius) == BlurRadiusPolicy.Frame.FAILED) {
+                    safely {
+                        clearBlur(handle)
+                        setModuleVisual(0, targetAlpha)
+                        refreshHandleColors()
                     }
                 }
             }
         }
         alphaAnimator.duration = duration
-        alphaAnimator.setFloatValues(from, to)
         alphaAnimator.start()
         animateZoomTo(setting.scaleX, setting.scaleY, setting.scaleAnimDuration)
+    }
+
+    private fun clearBlur(handle: View) {
+        safely { handle.setMiBackgroundBlurRadius(0) }
+        safely { handle.setMiBackgroundBlurModeCompat(0) }
+        safely { handle.setMiViewBlurMode(0) }
+        safely { handle.setPassWindowBlurEnabledCompat(false) }
     }
 
     /** Main-thread reconciliation only; no extra global hooks for RenderNode animations. */
     private fun reconcileSystemHidden() {
         if (!handleReady) return
-        val actual = floatArrayOf(mHomeHandle.alpha, mHomeHandle.scaleX, mHomeHandle.scaleY)
+        val handle = mHomeHandle ?: return
+        val actual = floatArrayOf(handle.alpha, handle.scaleX, handle.scaleY)
         actual.forEachIndexed { axis, value ->
             if (visuals.reconcile(axis, value)) setModuleVisual(axis, visuals.moduleValue(axis))
         }
@@ -522,7 +519,7 @@ class HomeHandleHooker(
 
     /* ---------------------------------- 输入事件 ---------------------------------- */
 
-    private fun onInputEvent(inputEvent: InputEvent) {
+    private fun onInputEvent(inputEvent: InputEvent, epoch: Long) {
         if (inputEvent !is MotionEvent || !inputEvent.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) return
         when (inputEvent.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP,
@@ -533,8 +530,9 @@ class HomeHandleHooker(
         if (Looper.myLooper() == mHandler.looper) {
             handleMotionEventSafely(inputEvent)
         } else {
+            // Keep the registration epoch even if teardown raced the event copy. Let the
+            // queued work run its finally block to recycle the copy after a generation change.
             val copy = MotionEvent.obtainNoHistory(inputEvent)
-            val epoch = generation
             if (!inputHandler.post {
                     try {
                         if (epoch == generation) handleMotionEventSafely(copy)
@@ -571,7 +569,7 @@ class HomeHandleHooker(
 
     private fun handleMotionEvent(event: MotionEvent) {
         if (!handleReady) return
-        val handle = mHomeHandle
+        val handle = mHomeHandle ?: return
         val eventDisplay = inputDisplayMethod?.invoke(event) as? Int
         if (!HookPolicy.supportsDisplay(eventDisplay) || handle.display?.displayId != eventDisplay) return
         when (event.actionMasked) {
@@ -585,7 +583,7 @@ class HomeHandleHooker(
                 display.getRealSize(realDisplaySize)
                 val navHeight = navigationBarHeights.getOrNull(display.rotation)?.takeIf { it > 0 }
                     ?: origBarHeight.takeIf { it > 0 } ?: return
-                val legacyHeight = if (!isAboveU) mContext?.let(::getScreenHeight) else null
+                val legacyHeight = if (!isAboveU) getScreenHeight(handle.context) else null
                 val top = if (legacyHeight != null && realDisplaySize.y - legacyHeight in 2..(navHeight * 2)) {
                     legacyHeight
                 } else {
@@ -634,7 +632,7 @@ class HomeHandleHooker(
     private fun finishPress() {
         if (!drag.isActive) return
         drag.reset()
-        if (handleReady && mHomeHandle.isAttachedToWindow) {
+        if (handleReady && mHomeHandle?.isAttachedToWindow == true) {
             animateStateWhenIdle(if (mIsInHome) HomeHandleState.HOME else HomeHandleState.NORMAL)
         }
     }
@@ -665,7 +663,6 @@ class HomeHandleHooker(
 
     /* ----------------------------------- Hook ----------------------------------- */
 
-    @SuppressLint("DiscouragedApi")
     private fun hookNavigationBarInflaterView() {
         val clazz = Class.forName(NAVIGATION_BAR_INFLATER_VIEW, false, classLoader)
 
@@ -689,67 +686,89 @@ class HomeHandleHooker(
 
         module.hook(clazz.getDeclaredConstructor(Context::class.java, android.util.AttributeSet::class.java))
             .install { chain ->
-                chain.proceed()
-                val context = chain.getArg(0) as Context
-                if (!isPrimaryDisplay(context)) return@install null
-                onMain {
-                    mContext = context
-                    if (!inputListenerRegistered) {
-                        runCatching {
-                            ChenInputEventDispatcher.init(mContext!!, classLoader)
-                        }.onFailure {
-                            module.log(Log.ERROR, MainHook.TAG, "Failed to start home handle input monitor", it)
-                        }
-                        if (ChenInputEventDispatcher.isInited()) {
-                            ChenInputEventDispatcher.registerInputEventListener(::onInputEvent)
-                            inputListenerRegistered = true
-                            module.log(Log.INFO, MainHook.TAG, "Home handle input monitor registered")
-                        }
-                    }
-                    updateSettings(true)
-
-                    registerReceivers(context)
-                }
-                null
+                val result = chain.proceed()
+                val inflater = chain.thisObject as? View ?: return@install result
+                onMain { observeInflater(inflater) }
+                result
             }
 
         module.hook(clazz.getDeclaredMethod("inflateLayout", String::class.java)).install { chain ->
             val result = chain.proceed()
-            val inflater = chain.thisObject
-            if (inflater !is View || !isPrimaryDisplay(inflater.context)) return@install result
-            onMain {
-                val oldHandle = if (this::mHomeHandle.isInitialized) mHomeHandle else null
-                cancelHandleWork()
-                val mHorizontal = inflater.getObjectFieldCompat("mHorizontal") as FrameLayout
-                if (isAboveU && mHomeHandleId == -1) {
-                    val context = mHorizontal.context
-                    mHomeHandleId = context.resources.getIdentifier("home_handle", "id", context.packageName)
-                }
-                primaryGestural = inflater.getIntFieldCompat("mNavBarMode") == 2
-                val handle = if (primaryGestural) {
-                    mHorizontal.findViewById<View>(mHomeHandleId)
-                } else null
-                if (handle != null) {
-                    mHomeHandle = handle
-                    if (handle !== oldHandle) {
-                        visuals.reset(handle.alpha, handle.scaleX, handle.scaleY)
-                    }
-                    handleReady = true
-                    baseTranslationX = handle.translationX
-                    updateSettings(true)
-                    val epoch = generation
-                    mHandler.postAtTime({
-                        safely {
-                            if (epoch == generation && handleReady && mHomeHandle === handle) {
-                                animateStateWhenIdle(if (mIsInHome) HomeHandleState.HOME else HomeHandleState.NORMAL)
-                            }
-                        }
-                    }, handleWorkToken, SystemClock.uptimeMillis())
-                }
-            }
+            val inflater = chain.thisObject as? View ?: return@install result
+            onMain { observeInflater(inflater) }
             result
         }
+
+        // Some builds only update mNavBarMode, without inflating a new layout.
+        NavigationModeCallback.resolve(clazz)?.let { callback ->
+            installFeature("navigation mode callback") {
+                module.hook(callback.method).install { chain ->
+                    val result = chain.proceed()
+                    val receiver = chain.thisObject
+                    onMain { (callback.inflater(receiver) as? View)?.let(::observeInflater) }
+                    result
+                }
+            }
+        }
     }
+
+    private val inflaterAttachment = object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(view: View) = onMain { observeInflater(view) }
+        override fun onViewDetachedFromWindow(view: View) = onMain { inputLifecycle.detach(view) }
+    }
+
+    @SuppressLint("DiscouragedApi")
+    private fun observeInflater(inflater: View) {
+        val context = inflater.context
+        val display = runCatching { inflater.display?.displayId ?: context.display.displayId }.getOrNull()
+        if (!inputLifecycle.observe(inflater, display) { view ->
+                view.addOnAttachStateChangeListener(inflaterAttachment)
+                val processContext = context.applicationContext ?: context
+                mContext = processContext
+                registerReceivers(processContext)
+            }) return
+        // The constructor may call inflateLayout before the hook returns, or the new
+        // layout may still be unattached. Only an attached primary inflater takes over.
+        if (!inflater.isAttachedToWindow) return
+        val mode = runCatching { inflater.getIntFieldCompat("mNavBarMode") }
+            .onFailure { module.log(Log.WARN, MainHook.TAG, "Navigation mode lookup failed", it) }.getOrNull()
+        inputLifecycle.update(inflater, mode) {
+            val horizontal = inflater.getObjectFieldCompat("mHorizontal") as FrameLayout
+            if (isAboveU && mHomeHandleId <= 0) {
+                val ctx = horizontal.context
+                mHomeHandleId = ctx.resources.getIdentifier("home_handle", "id", ctx.packageName)
+            }
+            if (mHomeHandleId <= 0) return@update null
+            horizontal.findViewById<View>(mHomeHandleId)?.takeIf { isPrimaryDisplay(it.context) }
+        }
+    }
+
+    private fun bindHandle(handle: View) {
+        visuals.reset(handle.alpha, handle.scaleX, handle.scaleY)
+        originalTranslationX = handle.translationX
+        originalTranslationY = handle.translationY
+        baseTranslationX = originalTranslationX
+        val epoch = generation
+        zoomXAnimator = positionAnimator(epoch) { _, value -> setModuleVisual(1, value) }
+        zoomYAnimator = positionAnimator(epoch) { _, value -> setModuleVisual(2, value) }
+        xAnimator = positionAnimator(epoch) { view, value ->
+            baseTranslationX = value
+            view.translationX = value + drag.offsetX
+        }
+        yAnimator = positionAnimator(epoch) { view, value -> view.translationY = value }
+        safely { updateSettings(true) }
+        mHandler.postAtTime({
+            safely {
+                if (epoch == generation && mHomeHandle === handle) {
+                    animateStateWhenIdle(if (mIsInHome) HomeHandleState.HOME else HomeHandleState.NORMAL)
+                }
+            }
+        }, handleWorkToken, SystemClock.uptimeMillis())
+    }
+
+    private fun barInflater(bar: Any): View? = runCatching {
+        bar.getObjectFieldCompat("mView")?.getObjectFieldCompat("mNavigationInflaterView") as? View
+    }.getOrNull()
 
     private fun hookNavigationBar() {
         val clazz = Class.forName(NAVIGATION_BAR, false, classLoader)
@@ -760,9 +779,10 @@ class HomeHandleHooker(
                 val orientationFor = chain.getArg(0) as Int
 
                 if (!isPrimaryNavigationBar(chain.thisObject)) return@install result
-                primaryGestural = chain.thisObject.getIntFieldCompat("mNavBarMode") == 2
-                // Never replace the platform's dimensions for non-gesture navigation.
-                if (!primaryGestural) return@install result
+                // This callback can belong to a previous bar. Only the owning inflater
+                // controls the active handle. Always leave non-gestural dimensions alone.
+                if (runCatching { chain.thisObject.getIntFieldCompat("mNavBarMode") }.getOrNull() != 2) return@install result
+                if (!inputLifecycle.acceptsBar(barInflater(chain.thisObject), generation)) return@install result
 
                 if (orientationFor in navigationBarHeights.indices && result.height > 0) {
                     navigationBarHeights[orientationFor] = result.height
@@ -814,8 +834,11 @@ class HomeHandleHooker(
             .install { chain ->
                 val newOrientation = chain.getArg(0) as Int
                 val result = chain.proceed()
-                if (!isPrimaryNavigationBar(chain.thisObject)) return@install result
+                val bar = chain.thisObject
+                if (!isPrimaryNavigationBar(bar)) return@install result
+                val epoch = generation
                 onMain {
+                    if (!inputLifecycle.acceptsBar(barInflater(bar), epoch)) return@onMain
                     if (newOrientation != orientation) {
                         orientation = newOrientation
                         finishPress()
@@ -863,8 +886,8 @@ class HomeHandleHooker(
             }
     }
 
+    // Both entry points reconcile the master switch first. HandleColorState also checks it.
     private fun applyHandleColors(view: View, repaintNow: Boolean = false): Boolean {
-        if (!configUpdates.reconcileEnabled()) return false
         return handleColorState.apply(view, repaintNow) { colors ->
             fun tint(color: Int, alpha: Int) = Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
             tint(colors.dark, if (effectiveBlur) 0x55 else 0xee) to
@@ -875,7 +898,7 @@ class HomeHandleHooker(
     private fun refreshHandleColors() {
         // Disabled restoration must not be hidden behind handleReady or animation/drag gates.
         if (!configUpdates.reconcileEnabled() || !handleReady) return
-        applyHandleColors(mHomeHandle, repaintNow = true)
+        mHomeHandle?.let { applyHandleColors(it, repaintNow = true) }
     }
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag") // Explicit flags on 33+; legacy overload on 31/32.
@@ -940,13 +963,13 @@ class HomeHandleHooker(
         module.hook(applyModeBackground).install { chain ->
             // 忽略状态栏过渡
             val view = runCatching { chain.thisObject.getObjectFieldCompat("mView") as? View }.getOrNull()
-            if (statusBarCls.isInstance(chain.thisObject) || !primaryGestural || orientation != 0 ||
-                view == null || !isPrimaryDisplay(view.context)) {
+            if (statusBarCls.isInstance(chain.thisObject) || view == null || !isPrimaryDisplay(view.context)) {
                 return@install chain.proceed()
             }
 
-            val mode = chain.getArg(0) as Int
-            if (mode in 1..4) {
+            // NavigationBarView.reorient() may run before its child inflater attaches.
+            val navMode = runCatching { view.getIntFieldCompat("mNavBarMode") }.getOrNull()
+            if (inputLifecycle.replaceBackground(navMode, orientation, chain.getArg(0) as Int)) {
                 chain.proceed(arrayOf(0, chain.getArg(1)))
             } else {
                 chain.proceed()

@@ -23,7 +23,7 @@ class MainHook : XposedModule() {
     override fun onModuleLoaded(param: ModuleLoadedParam) {
         isSystemUiProcess = !param.isSystemServer && param.processName == SYSTEM_UI
         if (!isSystemUiProcess && apiVersion >= API_102) {
-            // API 101 没有 detach()；旧框架继续依靠 onPackageReady 的过滤。
+            // API 102 detach keeps the module out of unrelated processes.
             detach()
         }
     }

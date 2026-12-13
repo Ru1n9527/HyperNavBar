@@ -1,19 +1,23 @@
 package io.github.NotWayOut.MIUINavBar.activity
 
 import android.content.ComponentName
+import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import io.github.NotWayOut.MIUINavBar.App
+import androidx.activity.viewModels
+import androidx.lifecycle.ViewModel
 import io.github.NotWayOut.MIUINavBar.R
 import io.github.NotWayOut.MIUINavBar.config.KEY_HIDE_LAUNCHER_ICON
-import io.github.NotWayOut.MIUINavBar.config.localConfig
-import io.github.NotWayOut.MIUINavBar.ui.PrefsState
+import io.github.NotWayOut.MIUINavBar.config.DocumentSession
+import io.github.NotWayOut.MIUINavBar.config.SafeConfigPreferences
 import io.github.NotWayOut.MIUINavBar.ui.notifySystemUiConfigChanged
 import io.github.NotWayOut.MIUINavBar.ui.SettingsActions
 import io.github.NotWayOut.MIUINavBar.ui.SettingsApp
@@ -22,56 +26,69 @@ import io.github.NotWayOut.MIUINavBar.utils.userFacingError
 import java.io.IOException
 import java.util.concurrent.Executors
 
-class SettingsActivity : ComponentActivity() {
+/** Retain the picker and worker across rotation. Never retain the Activity or its callbacks. */
+class SettingsDocuments : ViewModel() {
+    private val session = DocumentSession()
+    private val io = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private var closed = false
 
-    private val documentIo = Executors.newSingleThreadExecutor()
-
-    private val launcherComponent get() = ComponentName(this, "$packageName.launcher")
-
-    private val createDocumentLauncher = registerForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json")
-    ) { uri: Uri? ->
-        uri?.let { handleDocument(it, importing = false) }
+    fun launch(context: Context, prefs: SafeConfigPreferences, importing: Boolean, open: () -> Unit) {
+        val result = runCatching { session.begin(prefs, importing) }
+        val request = result.getOrElse {
+            Toast.makeText(context, context.userFacingError(it), Toast.LENGTH_LONG).show()
+            return
+        }
+        try {
+            open()
+        } catch (error: RuntimeException) {
+            session.finish(request)
+            Toast.makeText(context, context.userFacingError(error), Toast.LENGTH_LONG).show()
+        }
     }
 
-    private val openDocumentLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        uri?.let { handleDocument(it, importing = true) }
-    }
-
-    private fun handleDocument(uri: Uri, importing: Boolean) {
-        documentIo.execute {
+    fun result(app: Context, uri: Uri?, importing: Boolean) {
+        val request = session.takeResult(importing) ?: return // duplicate or lost owner after process death
+        if (uri == null) return session.finish(request)
+        io.execute {
             val result = runCatching {
-                check(App.mService != null) { getString(R.string.settings_connection_required) }
-                val prefs = localConfig(this, requireConnected = true)
-                if (importing) BackupUtils.handleReadDocument(this, prefs, uri)
-                else BackupUtils.handleCreateDocument(this, prefs, uri)
+                if (importing) BackupUtils.handleReadDocument(app, request, uri)
+                else BackupUtils.handleCreateDocument(app, request, uri)
             }
-            runOnUiThread {
-                // A committed restore must refresh consumers even after this Activity exits.
-                // Keep Compose state updates on main; only the presentation is lifecycle-bound.
-                if (result.isSuccess && importing) {
-                    PrefsState.notifyChanged()
-                    notifySystemUiConfigChanged(applicationContext)
-                }
-                if (isDestroyed || isFinishing) return@runOnUiThread
+            main.post {
+                session.finish(request)
+                if (result.isSuccess && importing) notifySystemUiConfigChanged(app)
+                if (closed) return@post
                 val message = if (result.isSuccess) {
-                    getString(if (importing) R.string.restore_success else R.string.backup_success)
+                    app.getString(if (importing) R.string.restore_success else R.string.backup_success)
                 } else {
-                    val prefix = getString(if (importing) R.string.restore_failed else R.string.backup_failed)
-                    getString(R.string.error_with_detail, prefix, userFacingError(result.exceptionOrNull()))
+                    val prefix = app.getString(if (importing) R.string.restore_failed else R.string.backup_failed)
+                    app.getString(R.string.error_with_detail, prefix, app.userFacingError(result.exceptionOrNull()))
                 }
-                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                Toast.makeText(app, message, Toast.LENGTH_LONG).show()
             }
         }
     }
 
-    override fun onDestroy() {
-        // Finish any in-flight transaction, but never report into a destroyed Activity.
-        documentIo.shutdown()
-        super.onDestroy()
+    override fun onCleared() {
+        closed = true
+        session.close() // revoke a pending read, but let an already submitted RPC finish
+        io.shutdown()
     }
+}
+
+class SettingsActivity : ComponentActivity() {
+    private val documents by viewModels<SettingsDocuments>()
+    private var readyPrefs: SafeConfigPreferences? = null
+    private val launcherComponent get() = ComponentName(this, "$packageName.launcher")
+
+    private val createDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri -> documents.result(applicationContext, uri, importing = false) }
+
+    private val openDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> documents.result(applicationContext, uri, importing = true) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -80,12 +97,17 @@ class SettingsActivity : ComponentActivity() {
         setContent {
             SettingsApp(
                 actions = SettingsActions(
-                    onCreateBackupDocument = { fileName ->
-                        createDocumentLauncher.launch(fileName)
+                    onCreateBackupDocument = { prefs, fileName ->
+                        documents.launch(this, prefs, importing = false) { createDocumentLauncher.launch(fileName) }
                     },
-                    onPickDocument = {
-                        // 仅显示 JSON 配置文件；具体后缀由 BackupUtils 校验
-                        openDocumentLauncher.launch(arrayOf("application/json"))
+                    onPickDocument = { prefs ->
+                        documents.launch(this, prefs, importing = true) {
+                            openDocumentLauncher.launch(arrayOf("application/json"))
+                        }
+                    },
+                    onConfigReady = { prefs ->
+                        readyPrefs = prefs
+                        syncLauncherIcon()
                     },
                     onHideIconChange = { hidden -> setLauncherIconHidden(hidden) },
                     onRestartSystemUi = { restartSystemUi() },
@@ -100,11 +122,9 @@ class SettingsActivity : ComponentActivity() {
     }
 
     private fun syncLauncherIcon() {
-        if (App.mService == null) return
-        // 恢复界面时同步隐藏图标开关状态（其它入口也可能修改过）
-        val hidden = runCatching {
-            localConfig(this, requireConnected = true).getBoolean(KEY_HIDE_LAUNCHER_ICON, false)
-        }.getOrNull() ?: return
+        val prefs = readyPrefs ?: return
+        if (!prefs.connected || prefs.writeUnconfirmed) return
+        val hidden = prefs.getBoolean(KEY_HIDE_LAUNCHER_ICON, false)
         val enabled = packageManager.getComponentEnabledSetting(launcherComponent)
         val isEnabled = enabled == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
         if ((enabled == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT && hidden) ||

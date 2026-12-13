@@ -7,7 +7,6 @@ import android.view.Choreographer
 import android.view.InputEvent
 import io.github.NotWayOut.MIUINavBar.MainHook
 import java.lang.reflect.Proxy
-import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * 输入事件监听器。
@@ -18,22 +17,24 @@ import java.util.concurrent.CopyOnWriteArrayList
  */
 object ChenInputEventDispatcher {
 
-    private val listeners = CopyOnWriteArrayList<(InputEvent) -> Unit>()
-    @Volatile private var inited = false
-    private var legacyMonitor: Any? = null
-    private var legacyListener: Any? = null
-    private var legacyListenerClass: Class<*>? = null
-    private var mInputEventReceiver: Any? = null
-    private var mInputMonitor: Any? = null
+    // The monitor has one primary handle owner. Old ROM proxies must never look up a
+    // replacement listener and forward their events to it.
+    private class Registration(val listener: (InputEvent) -> Unit) {
+        val resources = InputMonitorResources { Log.w(MainHook.TAG, "Input monitor cleanup failed", it) }
+    }
+    @Volatile private var active: Registration? = null
 
     private val isAboveU = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE
 
-    fun isInited(): Boolean = inited
-
-    fun init(context: Context, classLoader: ClassLoader) {
+    fun registerInputEventListener(context: Context, classLoader: ClassLoader, listener: (InputEvent) -> Unit) {
         check(Looper.myLooper() == Looper.getMainLooper()) { "Input monitor requires main looper" }
-        check(HookPolicy.supportsDisplay(context.display?.displayId)) { "Only the primary display is supported" }
-        if (inited) return
+        val displayId = context.display.displayId
+        check(HookPolicy.supportsDisplay(displayId)) { "Only the primary display is supported" }
+        if (active?.listener === listener) return
+        check(active == null) { "Input monitor already owned" }
+        val registration = Registration(listener)
+        val resources = registration.resources
+        active = registration
         try {
             if (isAboveU) {
                 // Android U 直接注册监听器，因为 fod 监听器丢弃了部分接口
@@ -52,19 +53,21 @@ object ChenInputEventDispatcher {
                 val inputManagerGlobalCls =
                     Class.forName("android.hardware.input.InputManagerGlobal", false, classLoader)
                 val inputManager = inputManagerGlobalCls.getMethod("getInstance").invoke(null)
-                mInputMonitor = inputManager.javaClass.getMethod("monitorGestureInput", String::class.java, Int::class.java)
-                    .invoke(inputManager, "Chen-HomeHandle-Touch", context.display?.displayId ?: 0)
-                val inputChannel = requireNotNull(mInputMonitor!!.javaClass.getMethod("getInputChannel").invoke(mInputMonitor))
+                val monitor = requireNotNull(inputManager.javaClass
+                    .getMethod("monitorGestureInput", String::class.java, Int::class.java)
+                    .invoke(inputManager, "Chen-HomeHandle-Touch", displayId))
+                resources.monitor = monitor
+                val inputChannel = requireNotNull(monitor.javaClass.getMethod("getInputChannel").invoke(monitor))
                 val looper = context.mainLooper
                 val choreographer = Choreographer.getInstance()
                 val chenListener = Proxy.newProxyInstance(
                     classLoader,
                     arrayOf(inputEventListenerCls)
                 ) { proxy, method, args ->
-                    dispatchProxy(proxy, method, args)
+                    dispatchProxy(registration, proxy, method, args)
                 }
 
-                mInputEventReceiver = createReceiver(
+                resources.receiver = createReceiver(
                     inputEventReceiverCls,
                     inputChannel,
                     looper,
@@ -72,7 +75,6 @@ object ChenInputEventDispatcher {
                     chenListener,
                 )
                 Log.i(MainHook.TAG, "[ChenInputEventDispatcher] init done on Android U+")
-                inited = true
                 return
             }
 
@@ -85,22 +87,24 @@ object ChenInputEventDispatcher {
                 classLoader,
                 arrayOf(miuiGestureListenerClass)
             ) { proxy, method, args ->
-                dispatchProxy(proxy, method, args)
+                dispatchProxy(registration, proxy, method, args)
             }
             val miuiGestureMonitorInstance = miuiGestureMonitorClass.getMethod("getInstance", Context::class.java)
                 .invoke(null, context)
-            legacyMonitor = miuiGestureMonitorInstance
-            legacyListener = chenListener
-            legacyListenerClass = miuiGestureListenerClass
+            resources.legacyMonitor = miuiGestureMonitorInstance
+            resources.legacyListener = chenListener
+            resources.legacyListenerClass = miuiGestureListenerClass
             Log.i(MainHook.TAG, "[ChenInputEventDispatcher] init on Android T (Legacy Fod Listener)")
             miuiGestureMonitorInstance.javaClass
                 .getMethod("registerPointerEventListener", miuiGestureListenerClass)
                 .invoke(miuiGestureMonitorInstance, chenListener)
-
-            inited = true
         } catch (error: Throwable) {
-            disposeResources()
+            if (active === registration) active = null
             throw error
+        } finally {
+            // A synchronous ROM callback can retire this attempt while a receiver is
+            // still being constructed. Only dispose resources belonging to this attempt.
+            if (active !== registration) resources.dispose()
         }
     }
 
@@ -142,71 +146,68 @@ object ChenInputEventDispatcher {
         return constructor.apply { isAccessible = true }.newInstance(*args)
     }
 
-    private fun dispatchProxy(proxy: Any, method: java.lang.reflect.Method, args: Array<out Any?>?): Any? {
+    private fun dispatchProxy(
+        owner: Registration, proxy: Any, method: java.lang.reflect.Method, args: Array<out Any?>?,
+    ): Any? {
         return when {
             method.name == "equals" && method.parameterCount == 1 -> proxy === args?.getOrNull(0)
             method.name == "hashCode" && method.parameterCount == 0 -> System.identityHashCode(proxy)
             method.name == "toString" && method.parameterCount == 0 -> "ChenHomeHandleInputListener"
             (method.name == "onInputEvent" || method.name == "onPointerEvent") &&
                 method.parameterCount == 1 && args?.getOrNull(0) is InputEvent -> {
-                notifyListeners(args[0] as InputEvent)
-                null
+                if (active === owner) {
+                    runCatching { owner.listener(args[0] as InputEvent) }.onFailure {
+                        Log.w(MainHook.TAG, "Input listener failed", it)
+                    }
+                }
+                HookPolicy.defaultReturn(method.returnType)
             }
             else -> HookPolicy.defaultReturn(method.returnType)
         }
     }
 
-    fun unregister() {
+    fun unregisterInputEventListener(listener: (InputEvent) -> Unit) {
         check(Looper.myLooper() == Looper.getMainLooper()) { "Input monitor requires main looper" }
-        disposeResources()
-        listeners.clear()
+        val registration = active ?: return
+        if (registration.listener !== listener) return
+        active = null
+        registration.resources.dispose()
     }
+}
 
-    private fun cleanup(block: () -> Unit) {
-        runCatching(block).onFailure { Log.w(MainHook.TAG, "Input monitor cleanup failed", it) }
-    }
+/** Clear references before calling the ROM. One failure must not block the other cleanup paths. */
+internal class InputMonitorResources(private val onFailure: (Throwable) -> Unit) {
+    var receiver: Any? = null
+    var monitor: Any? = null
+    var legacyMonitor: Any? = null
+    var legacyListener: Any? = null
+    var legacyListenerClass: Class<*>? = null
 
-    private fun disposeResources() {
-        // Dispose independently: one ROM-specific failure must not leak the other resource.
-        val receiver = mInputEventReceiver
-        val monitor = mInputMonitor
+    fun dispose() {
+        val oldReceiver = receiver
+        val oldMonitor = monitor
         val legacy = legacyMonitor
         val listener = legacyListener
         val listenerClass = legacyListenerClass
-        mInputEventReceiver = null
-        mInputMonitor = null
+        receiver = null
+        monitor = null
         legacyMonitor = null
         legacyListener = null
         legacyListenerClass = null
-        inited = false
-        if (receiver != null) cleanup {
-            val dispose = runCatching { receiver.javaClass.getMethod("dispose") }.getOrNull()
-            if (dispose != null) dispose.invoke(receiver)
+        if (oldReceiver != null) runCatching {
+            val method = runCatching { oldReceiver.javaClass.getMethod("dispose") }.getOrNull()
+            if (method != null) method.invoke(oldReceiver)
             else {
-                val inner = receiver.javaClass.getDeclaredField("mReceiver")
-                    .apply { isAccessible = true }.get(receiver)
+                val inner = oldReceiver.javaClass.getDeclaredField("mReceiver")
+                    .apply { isAccessible = true }.get(oldReceiver)
                 inner?.javaClass?.getMethod("dispose")?.invoke(inner)
             }
-        }
-        if (monitor != null) cleanup { monitor.javaClass.getMethod("dispose").invoke(monitor) }
-        if (legacy != null && listener != null && listenerClass != null) cleanup {
+        }.onFailure(onFailure)
+        if (oldMonitor != null) runCatching {
+            oldMonitor.javaClass.getMethod("dispose").invoke(oldMonitor)
+        }.onFailure(onFailure)
+        if (legacy != null && listener != null && listenerClass != null) runCatching {
             legacy.javaClass.getMethod("unregisterPointerEventListener", listenerClass).invoke(legacy, listener)
-        }
-    }
-
-    private fun notifyListeners(inputEvent: InputEvent) {
-        for (listener in listeners) {
-            runCatching { listener(inputEvent) }.onFailure {
-                Log.w(MainHook.TAG, "Input listener failed", it)
-            }
-        }
-    }
-
-    fun registerInputEventListener(listener: (InputEvent) -> Unit) {
-        listeners.addIfAbsent(listener)
-    }
-
-    fun unregisterInputEventListener(listener: (InputEvent) -> Unit) {
-        listeners.remove(listener)
+        }.onFailure(onFailure)
     }
 }

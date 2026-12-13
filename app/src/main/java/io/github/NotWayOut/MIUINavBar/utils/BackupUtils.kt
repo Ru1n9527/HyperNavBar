@@ -1,22 +1,21 @@
 package io.github.NotWayOut.MIUINavBar.utils
 
 import android.content.Context
-import android.content.SharedPreferences
 import android.net.Uri
 import android.provider.OpenableColumns
-import io.github.NotWayOut.MIUINavBar.config.BackupCodec
+import io.github.NotWayOut.MIUINavBar.config.ConfigDocument
 
-/** Blocking document operations. Call on an IO worker; UI reporting belongs to the Activity. */
+/** Blocking provider operations. Only use a ticket created before launching the picker. */
 object BackupUtils {
     fun backupFileName(): String = "HyperNavBar_configs_${System.currentTimeMillis()}.json"
 
-    fun handleCreateDocument(context: Context, prefs: SharedPreferences, uri: Uri) {
-        val bytes = BackupCodec.encode(prefs.all).toByteArray(Charsets.UTF_8)
+    internal fun handleCreateDocument(context: Context, request: ConfigDocument, uri: Uri) {
+        val bytes = request.export()
         checkNotNull(context.contentResolver.openOutputStream(uri, "wt")) { "无法打开备份文档写入" }
             .use { it.write(bytes) }
     }
 
-    fun handleReadDocument(context: Context, prefs: SharedPreferences, uri: Uri) {
+    internal fun handleReadDocument(context: Context, request: ConfigDocument, uri: Uri) {
         val displayName = context.contentResolver.query(
             uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
         )?.use { cursor ->
@@ -26,18 +25,6 @@ object BackupUtils {
         require(displayName == null || displayName.endsWith(".json", ignoreCase = true)) {
             "请选择 .json 配置文件"
         }
-        val text = checkNotNull(context.contentResolver.openInputStream(uri)) { "无法打开备份文档读取" }
-            .use(BackupCodec::readBounded)
-        val validated = BackupCodec.decode(text)
-        // No editor is created until the entire document has passed validation. One transaction,
-        // no clear(): old sparse backups merge and unrelated preferences remain untouched.
-        val editor = prefs.edit()
-        for ((key, value) in validated) {
-            when (value) {
-                is Boolean -> editor.putBoolean(key, value)
-                is Int -> editor.putInt(key, value)
-            }
-        }
-        check(editor.commit()) { "配置存储未确认写入成功，请重试" }
+        request.restore(checkNotNull(context.contentResolver.openInputStream(uri)) { "无法打开备份文档读取" })
     }
 }

@@ -8,8 +8,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.graphics.vector.ImageVector
-import io.github.NotWayOut.MIUINavBar.App
 import io.github.NotWayOut.MIUINavBar.R
+import io.github.NotWayOut.MIUINavBar.config.ConfigSchema
 import io.github.NotWayOut.MIUINavBar.config.HomeHandleSettings
 import io.github.NotWayOut.MIUINavBar.config.HomeHandleState
 import io.github.NotWayOut.MIUINavBar.config.KEY_HIDE_LAUNCHER_ICON
@@ -30,10 +30,11 @@ fun HomeHandleScreen(onNavigateToCustomAnim: () -> Unit, onNavigateToTools: () -
     val masterEnabled = remember(prefs, version) { prefs.getBoolean(KEY_HOME_HANDLE_ANIM, false) }
     val followsFinger = remember(prefs, version) { !prefs.getBoolean(KEY_HOME_HANDLE_DISABLE_MOVE_EVENT, false) }
     val profiles = remember(prefs, version) {
+        val values = ConfigSchema.normalize(prefs.all)
         HomePreviewProfiles(
-            normal = HomeHandleSettings.from(prefs, HomeHandleState.NORMAL),
-            pressed = HomeHandleSettings.from(prefs, HomeHandleState.PRESSED),
-            home = HomeHandleSettings.from(prefs, HomeHandleState.HOME),
+            normal = HomeHandleSettings.fromNormalized(values, HomeHandleState.NORMAL),
+            pressed = HomeHandleSettings.fromNormalized(values, HomeHandleState.PRESSED),
+            home = HomeHandleSettings.fromNormalized(values, HomeHandleState.HOME),
         )
     }
     val blurRequested = remember(prefs, version) { prefs.getBoolean(KEY_HOME_HANDLE_BLUR_EFFECT, false) }
@@ -107,6 +108,8 @@ fun HomeHandleScreen(onNavigateToCustomAnim: () -> Unit, onNavigateToTools: () -
 
 @Composable
 fun ModuleToolsScreen(actions: SettingsActions, onBack: () -> Unit, onAbout: () -> Unit) {
+    val prefs = rememberSharedPreferences()
+    val writable = settingsWritable()
     var showRestartDialog by remember { mutableStateOf(false) }
 
     SettingsScaffold(title = stringResource(R.string.settings_module_tools), onBack = onBack) {
@@ -129,11 +132,11 @@ fun ModuleToolsScreen(actions: SettingsActions, onBack: () -> Unit, onAbout: () 
             SettingsGroup(stringResource(R.string.settings_config)) {
                 ArrowRow(
                     title = stringResource(R.string.backup),
-                    enabled = App.serviceState.value != null,
-                    onClick = { actions.onCreateBackupDocument(BackupUtils.backupFileName()) },
+                    enabled = writable,
+                    onClick = { actions.onCreateBackupDocument(prefs, BackupUtils.backupFileName()) },
                 )
                 SettingsDivider()
-                ArrowRow(title = stringResource(R.string.restore), enabled = App.serviceState.value != null, onClick = actions.onPickDocument)
+                ArrowRow(title = stringResource(R.string.restore), enabled = writable, onClick = { actions.onPickDocument(prefs) })
             }
         }
         item(key = "about") {

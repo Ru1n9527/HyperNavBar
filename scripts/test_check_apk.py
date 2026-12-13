@@ -31,7 +31,7 @@ BADGING = (
     f"package: name='{APP_ID}' versionCode='3' versionName='0.2.1-ci-test' platformBuildVersionCode='37'\n"
     "sdkVersion:'31'\ntargetSdkVersion:'35'\n"
 )
-PROPERTIES = "minApiVersion=101\ntargetApiVersion=102\nstaticScope=true\nautoHotReload=false\n"
+PROPERTIES = "minApiVersion=102\ntargetApiVersion=102\nstaticScope=true\nautoHotReload=false\n"
 SIGNATURE = (
     "Verifies\nVerified using v2 scheme (APK Signature Scheme v2): true\n"
     f"Signer #1 certificate SHA-256 digest: {DEBUG_CERT}\n"

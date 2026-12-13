@@ -1,4 +1,4 @@
-minApiVersion=101
+minApiVersion=102
 targetApiVersion=102
 staticScope=true
 # The hooks rely on SystemUI startup and keep process-lifetime listeners.

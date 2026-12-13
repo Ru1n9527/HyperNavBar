@@ -111,7 +111,15 @@
     <string name="settings_slider_input">数值</string>
 
     <string name="preview_dimensions_fallback">无法读取系统尺寸，暂用 AOSP 108 dp × 4 dp 示意，并非实机测量</string>
-    <string name="settings_connection_required">框架未连接，暂不可修改设置、备份或恢复。当前数值仅供查看，不代表已保存到框架；连接后不会自动迁移旧本地配置。</string>
+    <string name="settings_connection_required">框架未连接。连接后才能读取、修改、备份或恢复配置。</string>
+    <string name="settings_config_loading">正在读取框架配置…</string>
+    <string name="settings_retry">重试</string>
+    <string name="settings_config_load_failed">无法读取框架配置。请检查连接和远程配置支持后重试。</string>
+    <string name="settings_write_pending">上次写入尚未确认，当前显示上次确认的配置。重试会重新提交那次修改，也可重连框架后重新读取。</string>
+    <string name="error_restore_conflict">恢复期间配置已更改，已取消恢复。请重新选择备份。</string>
+    <string name="error_document_busy">已有文件操作正在进行</string>
+    <string name="error_document_cancelled">文件操作已取消，请重新选择</string>
+    <string name="error_no_pending">没有待重试的配置</string>
 
     <!-- User-facing error messages -->
     <string name="error_unknown">未知错误</string>

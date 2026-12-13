@@ -21,12 +21,15 @@ class App : Application(), XposedServiceHelper.OnServiceListener {
         XposedServiceHelper.registerListener(this)
     }
 
+    @Synchronized
     override fun onServiceBind(service: XposedService) {
         mService = service
         serviceState.value = service
     }
 
+    @Synchronized
     override fun onServiceDied(service: XposedService) {
+        if (mService !== service) return
         mService = null
         serviceState.value = null
     }

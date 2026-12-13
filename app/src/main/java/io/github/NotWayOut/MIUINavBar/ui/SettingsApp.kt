@@ -25,13 +25,15 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+import io.github.NotWayOut.MIUINavBar.config.SafeConfigPreferences
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
 
 data class SettingsActions(
-    val onCreateBackupDocument: (String) -> Unit,
-    val onPickDocument: () -> Unit,
+    val onCreateBackupDocument: (SafeConfigPreferences, String) -> Unit,
+    val onPickDocument: (SafeConfigPreferences) -> Unit,
+    val onConfigReady: (SafeConfigPreferences) -> Unit,
     val onHideIconChange: (Boolean) -> Unit,
     val onRestartSystemUi: () -> Unit,
 )
@@ -50,7 +52,7 @@ fun SettingsApp(actions: SettingsActions) {
         insetsController.isAppearanceLightNavigationBars = !isDark
     }
 
-    MiuixTheme(controller = controller) { ProvideSettingsPreferences { AppContent(actions) } }
+    MiuixTheme(controller = controller) { ProvideSettingsPreferences(actions.onConfigReady) { AppContent(actions) } }
 }
 
 @Composable

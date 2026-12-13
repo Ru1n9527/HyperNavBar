@@ -3,7 +3,10 @@ package io.github.NotWayOut.MIUINavBar.ui
 import android.content.Context
 import android.widget.Toast
 import io.github.NotWayOut.MIUINavBar.utils.userFacingError
-import io.github.NotWayOut.MIUINavBar.config.localConfig
+import io.github.NotWayOut.MIUINavBar.config.ConfigLoad
+import io.github.NotWayOut.MIUINavBar.config.SafeConfigPreferences
+import android.os.Handler
+import android.os.Looper
 import android.content.Intent
 import android.content.SharedPreferences
 import androidx.compose.foundation.background
@@ -81,37 +84,78 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
 import kotlin.math.roundToInt
 
-/**
- * 界面使用的配置存储。
- *
- * 与 localConfig 一致：框架已绑定时使用 XposedService 远程首选项（Hook 侧可见），
- * 否则仅可查看旧本地值；不允许写入或自动迁移。服务绑定状态变化时自动重新解析。
- *
- * 同时监听配置变化并自增 [PrefsState] 版本号，使恢复备份等外部写入后界面自动刷新。
- */
-private val LocalSettingsPrefs = staticCompositionLocalOf<SharedPreferences> {
-    error("Settings preferences were not provided")
-}
+private val LocalSettingsPrefs = staticCompositionLocalOf<SafeConfigPreferences?> { null }
+private val LocalRetryWrite = staticCompositionLocalOf<() -> Unit> { {} }
 
+/** Resolve on IO. Never pass a local file or a previous binding to the settings controls. */
 @Composable
-fun ProvideSettingsPreferences(content: @Composable () -> Unit) {
+fun ProvideSettingsPreferences(onReady: (SafeConfigPreferences) -> Unit, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val service = App.serviceState.value
-    val prefs = remember(context, service) {
-        localConfig(context)
+    var retry by remember { mutableIntStateOf(0) }
+    var load by remember(service, retry) { mutableStateOf<ConfigLoad>(ConfigLoad.Loading) }
+    LaunchedEffect(service, retry) {
+        load = if (service == null) ConfigLoad.Unavailable else withContext(Dispatchers.IO) {
+            ConfigLoad.load({ App.mService === service }) { service.getRemotePreferences(PREFS_GROUP) }
+        }
+    }
+    val prefs = (load as? ConfigLoad.Ready)?.prefs
+    if (prefs == null) {
+        SettingsScaffold(title = stringResource(R.string.app_name)) {
+            item(key = "framework") { FrameworkStatusCard() }
+            item(key = "load") {
+                val loading = load === ConfigLoad.Loading
+                val message = when {
+                    loading -> R.string.settings_config_loading
+                    service == null -> R.string.settings_connection_required
+                    else -> R.string.settings_config_load_failed
+                }
+                ConfigNotice(message, if (loading) null else ({ retry++ }))
+            }
+        }
+        return
     }
     DisposableEffect(prefs) {
+        val main = Handler(Looper.getMainLooper())
+        val refresh = Runnable { PrefsState.notifyChanged() }
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-            PrefsState.notifyChanged()
+            // A full restore can change 29 keys on a worker thread. Coalesce on main.
+            main.removeCallbacks(refresh)
+            main.post(refresh)
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+        PrefsState.notifyChanged() // also cover commits between composition and registration
+        onDispose {
+            prefs.unregisterOnSharedPreferenceChangeListener(listener)
+            main.removeCallbacks(refresh)
+        }
     }
-    CompositionLocalProvider(LocalSettingsPrefs provides prefs, content = content)
+    LaunchedEffect(prefs) { onReady(prefs) }
+    val retryWrite: () -> Unit = {
+        if (saveSettings(context) { prefs.retryPending() }) {
+            notifySystemUiConfigChanged(context)
+            onReady(prefs)
+        }
+    }
+    CompositionLocalProvider(LocalSettingsPrefs provides prefs, LocalRetryWrite provides retryWrite, content = content)
 }
 
 @Composable
-fun rememberSharedPreferences(): SharedPreferences = LocalSettingsPrefs.current
+private fun ConfigNotice(message: Int, retry: (() -> Unit)?) {
+    Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+        Text(stringResource(message))
+        if (retry != null) TextButton(text = stringResource(R.string.settings_retry), onClick = retry)
+    }
+}
+
+@Composable
+fun rememberSharedPreferences(): SafeConfigPreferences = checkNotNull(LocalSettingsPrefs.current)
+
+@Composable
+internal fun settingsWritable(): Boolean {
+    val prefs = rememberSharedPreferences()
+    return remember(prefs, PrefsState.version.intValue) { prefs.connected && !prefs.writeUnconfirmed }
+}
 
 /** 配置状态：版本号在配置变化时自增，供依赖配置的界面刷新 */
 object PrefsState {
@@ -129,7 +173,7 @@ fun notifySystemUiConfigChanged(context: Context) {
         context.sendBroadcast(
             Intent(ACTION_CONFIG_CHANGED).setPackage("com.android.systemui")
         )
-    }
+    }.onFailure { android.util.Log.w("HyperNavBar", "Unable to notify SystemUI of configuration change", it) }
 }
 
 /** 绑定布尔配置的开关行，变更即时写入 SharedPreferences */
@@ -155,12 +199,11 @@ fun SwitchRow(
         checked = checked,
         onCheckedChange = {
             if (saveSettings(context) { prefs.edit().putBoolean(key, it xor inverted).commit() }) {
-                PrefsState.notifyChanged()
                 notifySystemUiConfigChanged(context)
                 onCheckedChange?.invoke(it)
             }
         },
-        enabled = enabled && App.serviceState.value != null,
+        enabled = enabled && settingsWritable(),
     )
 }
 
@@ -186,14 +229,16 @@ fun SliderRow(
     fun save(newValue: Int) {
         if (saveSettings(context) { prefs.edit().putInt(key, newValue).commit() }) {
             value = newValue
-            PrefsState.notifyChanged()
             notifySystemUiConfigChanged(context)
+        } else {
+            value = prefs.getInt(key, defaultValue).coerceIn(min, max)
+            onPreviewChange(value)
         }
     }
 
     SliderPreference(
         title = title,
-        enabled = App.serviceState.value != null,
+        enabled = settingsWritable(),
         valueText = stringResource(R.string.settings_slider_value, value, unit),
         value = value.toFloat(),
         valueRange = min.toFloat()..max.toFloat(),
@@ -331,7 +376,7 @@ private fun DialogButtons(
 }
 
 /** 与 module.prop 的 minApiVersion 保持一致。 */
-private const val REQUIRED_API = XposedService.API_101
+private const val REQUIRED_API = XposedService.API_102
 
 /** 框架名称未知时的回退值 */
 private const val DEFAULT_FRAMEWORK_NAME = "LSPosed"
@@ -473,6 +518,8 @@ fun SettingsScaffold(
     content: LazyListScope.() -> Unit,
 ) {
     val direction = LocalLayoutDirection.current
+    val prefs = LocalSettingsPrefs.current
+    val pending = remember(prefs, PrefsState.version.intValue) { prefs?.writeUnconfirmed == true }
     val background = MiuixTheme.colorScheme.background
     Scaffold(
         containerColor = background,
@@ -510,9 +557,9 @@ fun SettingsScaffold(
                 ),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 content = {
-                    if (App.serviceState.value == null) {
-                        item(key = "connection_required") {
-                            Text(stringResource(R.string.settings_connection_required), modifier = Modifier.padding(12.dp))
+                    if (pending) {
+                        item(key = "write_unconfirmed") {
+                            ConfigNotice(R.string.settings_write_pending, LocalRetryWrite.current)
                         }
                     }
                     content()

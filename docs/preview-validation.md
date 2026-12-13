@@ -1,12 +1,12 @@
 # 预览更新验证记录
 
-> 当前 v0.2.4 状态：2026-12-13 用户确认本机真机验收基本完成，兼容分支（API 101、Android 12／13 旧输入路径）仍未验证。详见[发布与验收状态](v0.2.4-acceptance.md)。下文保留历史测试及当时的未测范围，不代表当前逐项工具取证全部通过。
+> [v0.2.5 验收记录](v0.2.5-acceptance.md) · v0.2.4 历史状态：2026-12-13 用户确认本机真机验收基本完成，兼容分支（API 101、Android 12／13 旧输入路径）仍未验证。详见[发布与验收状态](v0.2.4-acceptance.md)。下文保留历史测试及当时的未测范围，不代表当前逐项工具取证全部通过。
 
 本文记录预览更新当时的实现与验证结果，不代表当前工作树或后续构建已重新验收。该轮未重启 SystemUI；后续重启加载的记录见[稳定性验证记录](stability-validation.md)。
 
 ## 当时的实现范围
 
-- Ruin 头像随应用打包，来源为 https://github.com/KANGKKKKKKK.png?size=160（GitHub 返回 JPEG）。
+- Ruin 头像随应用打包，来源为 https://github.com/Ru1n9527.png?size=160（GitHub 返回 JPEG）。
 - 读取 SystemUI 的 `navigation_home_handle_width` 和两倍 `navigation_handle_radius`，按比例映射到预览区域。资源不可用时，明确提示使用 AOSP 108dp × 4dp 示意尺寸。
 - 横纵尺寸独立计算；预览使用圆角端点，并限制几何范围、裁剪越界内容。
 - 拖动滑块时，临时值立即更新预览；松手后才保存。

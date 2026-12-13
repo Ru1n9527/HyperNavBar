@@ -44,13 +44,21 @@ class HandleConfigRefreshTest {
     private class ReadOnlyPrefs(val main: MainQueue) {
         val values = mutableMapOf<String, Any>(KEY_HOME_HANDLE_ANIM to true)
         var reads = 0
+        var fullReads = 0
         var registrations = 0
         var failRegistration = false
         var listener: SharedPreferences.OnSharedPreferenceChangeListener? = null
         val prefs = Proxy.newProxyInstance(SharedPreferences::class.java.classLoader,
             arrayOf(SharedPreferences::class.java)) { _, method, args ->
             when (method.name) {
-                "getAll" -> { check(main.isMain) { "store read off main" }; reads++; HashMap(values) }
+                "getAll" -> { check(main.isMain) { "store read off main" }; reads++; fullReads++; HashMap(values) }
+                "getBoolean" -> {
+                    check(main.isMain) { "store read off main" }
+                    reads++
+                    val key = args!![0] as String
+                    assertEquals(KEY_HOME_HANDLE_ANIM, key)
+                    (values[key] ?: args[1]) as Boolean
+                }
                 "registerOnSharedPreferenceChangeListener" -> {
                     registrations++
                     if (failRegistration) throw IllegalStateException("listener unavailable")
@@ -283,6 +291,19 @@ class HandleConfigRefreshTest {
         f.assertRestored(current, 0.9f)
         f.main.runMain { current.setDarkIntensity(0.7f) }
         f.assertRestored(current, 0.7f)
+    }
+
+    @Test fun colorReconciliationReadsOnlyTheMasterWithoutCopyingEverySetting() {
+        val f = Fixture()
+        val view = f.seedHandle(0.4f)
+        f.main.runMain {
+            repeat(10) { assertTrue(f.updates.reconcileEnabled()) }
+            f.store.values[KEY_HOME_HANDLE_ANIM] = "true"
+            assertFalse(f.updates.reconcileEnabled())
+            f.assertRestored(view)
+        }
+        assertEquals(11, f.store.reads)
+        assertEquals(0, f.store.fullReads)
     }
 
     @Test fun malformedMasterValueFailsClosedEvenWhenAnUnrelatedKeyChanges() {

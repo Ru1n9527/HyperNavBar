@@ -2,62 +2,70 @@ package io.github.NotWayOut.MIUINavBar.hook
 
 import android.content.Context
 import android.view.View
+import java.lang.reflect.Method
+import java.util.concurrent.ConcurrentHashMap
+import java.util.function.Function
 
-/**
- * MIUI 高级材质（模糊）兼容调用。
- *
- * 小白条的 setMiBackgroundBlurMode / setMiBackgroundBlurRadius / setMiViewBlurMode 等
- * 方法由 MIUI 框架动态添加到 View 上（非公开 API），需通过反射调用。
- */
-object MiBlurCompatUtils {
+/** One fixed signature per call site. Cache both success and lookup failure by actual ROM class. */
+internal class BlurMethod(private val name: String, private vararg val parameters: Class<*>) {
+    private val methods = ConcurrentHashMap<Class<*>, Result<Method>>()
+    private val resolve = Function<Class<*>, Result<Method>> { type -> runCatching { find(type) } }
 
-    var classLoader: ClassLoader? = null
+    fun get(type: Class<*>): Method = methods.computeIfAbsent(type, resolve).getOrThrow()
 
-    private val miBlurCompatClass: Class<*>?
-        get() = runCatching {
-            Class.forName("com.miui.systemui.util.MiBlurCompat", false, classLoader)
-        }.getOrNull()
-
-    /** 按名字与参数类型查找方法（包含父类），并绕过访问检查 */
-    private fun findMethod(clazz: Class<*>, name: String, vararg parameterTypes: Class<*>): java.lang.reflect.Method {
-        var c: Class<*>? = clazz
-        while (c != null) {
+    private fun find(type: Class<*>): Method {
+        var owner: Class<*>? = type
+        while (owner != null) {
             try {
-                return c.getDeclaredMethod(name, *parameterTypes).apply { isAccessible = true }
+                return owner.getDeclaredMethod(name, *parameters).apply { isAccessible = true }
             } catch (_: NoSuchMethodException) {
-                c = c.superclass
+                owner = owner.superclass
             }
         }
-        throw NoSuchMethodException("${clazz.name}#$name")
+        throw NoSuchMethodException("${type.name}#$name")
     }
+}
+
+/** MIUI 框架动态添加到 View 的高级材质接口。只缓存反射查找，开启状态仍实时读取。 */
+object MiBlurCompatUtils {
+    @Volatile private var miBlurCompatClass: Class<*>? = null
+    var classLoader: ClassLoader? = null
+        @Synchronized set(value) {
+            if (field === value) return
+            field = value
+            miBlurCompatClass = runCatching {
+                Class.forName("com.miui.systemui.util.MiBlurCompat", false, value)
+            }.getOrNull()
+        }
+
+    private val passWindow = BlurMethod("setPassWindowBlurEnabledCompat", View::class.java, java.lang.Boolean.TYPE)
+    private val getPassWindow = BlurMethod("getPassWindowBlurEnabled")
+    private val backgroundMode = BlurMethod("setMiBackgroundBlurMode", java.lang.Integer.TYPE)
+    private val getBackgroundMode = BlurMethod("getMiBackgroundBlurMode")
+    private val backgroundRadius = BlurMethod("setMiBackgroundBlurRadius", java.lang.Integer.TYPE)
+    private val viewMode = BlurMethod("setMiViewBlurMode", java.lang.Integer.TYPE)
+    private val backgroundOpened = BlurMethod("getBackgroundBlurOpened", Context::class.java)
 
     fun View.setPassWindowBlurEnabledCompat(enable: Boolean) {
-        miBlurCompatClass?.let {
-            findMethod(it, "setPassWindowBlurEnabledCompat", View::class.java, java.lang.Boolean.TYPE)
-                .invoke(null, this, enable)
-        }
+        miBlurCompatClass?.let { passWindow.get(it).invoke(null, this, enable) }
     }
 
-    fun View.getPassWindowBlurEnabled(): Boolean =
-        findMethod(javaClass, "getPassWindowBlurEnabled").invoke(this) as Boolean
+    fun View.getPassWindowBlurEnabled(): Boolean = getPassWindow.get(javaClass).invoke(this) as Boolean
 
     fun View.setMiBackgroundBlurModeCompat(mode: Int) {
-        findMethod(javaClass, "setMiBackgroundBlurMode", java.lang.Integer.TYPE).invoke(this, mode)
+        backgroundMode.get(javaClass).invoke(this, mode)
     }
 
-    fun View.getMiBackgroundBlurModeCompat(): Int =
-        findMethod(javaClass, "getMiBackgroundBlurMode").invoke(this) as Int
+    fun View.getMiBackgroundBlurModeCompat(): Int = getBackgroundMode.get(javaClass).invoke(this) as Int
 
     fun View.setMiBackgroundBlurRadius(radius: Int) {
-        findMethod(javaClass, "setMiBackgroundBlurRadius", java.lang.Integer.TYPE).invoke(this, radius)
+        backgroundRadius.get(javaClass).invoke(this, radius)
     }
 
     fun View.setMiViewBlurMode(mode: Int) {
-        findMethod(javaClass, "setMiViewBlurMode", java.lang.Integer.TYPE).invoke(this, mode)
+        viewMode.get(javaClass).invoke(this, mode)
     }
 
     fun View.isSupportMiBlur(): Boolean =
-        miBlurCompatClass?.let {
-            findMethod(it, "getBackgroundBlurOpened", Context::class.java).invoke(null, context) as? Boolean
-        } ?: false
+        miBlurCompatClass?.let { backgroundOpened.get(it).invoke(null, context) as? Boolean } ?: false
 }

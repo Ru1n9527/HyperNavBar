@@ -21,8 +21,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      TEST_VERSION_CODE: '6'
-      TEST_VERSION_NAME: '0.2.4-ci-test'
+      TEST_VERSION_CODE: '7'
+      TEST_VERSION_NAME: '0.2.5-ci-test'
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
       # Full commits resolved from upstream v4/v3 refs, not invented hashes.

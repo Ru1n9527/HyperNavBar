@@ -8,6 +8,10 @@ import io.github.NotWayOut.MIUINavBar.config.ConfigSchema
 fun Context.userFacingError(error: Throwable?): String {
     val message = error?.localizedMessage ?: return getString(R.string.error_unknown)
     val resource = when (message) {
+        "配置在恢复期间已更改，请重新选择备份" -> R.string.error_restore_conflict
+        "已有文件操作正在进行" -> R.string.error_document_busy
+        "文件操作已取消，请重新选择" -> R.string.error_document_cancelled
+        "没有待重试的配置" -> R.string.error_no_pending
         "配置存储未确认写入成功，请重试" -> R.string.error_write_unconfirmed
         "框架未连接，设置未保存；请连接框架后重试" -> R.string.error_framework_disconnected
         "框架连接已变化，设置未保存；请重试" -> R.string.error_framework_changed
